@@ -361,6 +361,15 @@ select.field{padding-right:34px;background-image:url("data:image/svg+xml,%3Csvg 
 /* ── Toast ── */
 .toast{position:fixed;left:50%;bottom:calc(86px + env(safe-area-inset-bottom));transform:translate(-50%,12px);background:var(--key);color:var(--on-key);padding:11px 18px;border-radius:999px;font-size:13px;font-weight:800;opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;z-index:80;max-width:calc(100vw - 32px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 8px 24px rgba(0,0,0,.25)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
+
+/* ── Backup card ── */
+.backup-card .backup-status{font-family:'Pretendard',sans-serif;font-weight:700;font-size:12px;white-space:nowrap}
+.backup-card .backup-actions{display:flex;gap:8px;margin-top:12px}
+.backup-card .backup-actions .btn{flex:1;min-width:0;padding:0 8px;font-size:13px}
+.backup-confirm{margin-top:12px;padding:12px;border-radius:14px;background:var(--fill)}
+.backup-confirm p{margin:0 0 10px;font-size:12.5px;font-weight:700;line-height:1.5}
+.backup-confirm .bc-actions{display:flex;gap:8px}
+.backup-confirm .bc-actions .btn{flex:1}
 </style>
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#4f46e5">
@@ -397,6 +406,13 @@ var $ = function(s, r){ return (r||document).querySelector(s); };
 var $$ = function(s, r){ return Array.prototype.slice.call((r||document).querySelectorAll(s)); };
 var esc = function(s){ return String(s==null?'':s).replace(/[&<>"']/g, function(c){ return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); };
 var has = function(o,k){ return Object.prototype.hasOwnProperty.call(o,k); };
+
+/* ── Auto backup (Google Apps Script 웹 앱) ── */
+var AUTO_BACKUP_URL = 'https://script.google.com/macros/s/AKfycby4xqhHei_mDxrv8UyXmy1TUAnQxGxmCuuhKOp60MW4CuCfDBqjRg93h66r7su1EN6M/exec';
+var BACKUP_TOKEN = '8f0a23ea36d5c48fde797d680d98da47';
+var APP_VERSION = '2.0';
+var APP_KEY_PREFIXES = ['mission:','daily:','sched:','study:','goal:','clean:','faith:','punctual:'];
+var pendingRestore = null;
 
 /* ── Icons ── */
 function svgp(p){ return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+p+'</svg>'; }
@@ -1110,7 +1126,154 @@ function renderToday(){
       '<div class="mission-list">'+missionRows(missions, rec, d)+'</div>' +
       '<button class="add-btn" data-act="m-add">'+IC.plus+' 데일리 미션 추가</button>' +
     '</section>' +
-    '<p class="hint center">하루 '+th+'개 이상 완료하면 스트릭이 이어져요.</p>';
+    '<p class="hint center">하루 '+th+'개 이상 완료하면 스트릭이 이어져요.</p>' +
+    renderBackupCard();
+}
+
+/* ── Backup / Restore ── */
+function isAppKey(k){
+  if(!k || typeof k !== 'string') return false;
+  if(k.indexOf('juni_last_auto_backup') === 0) return false;
+  for(var i=0;i<APP_KEY_PREFIXES.length;i++){
+    if(k.indexOf(APP_KEY_PREFIXES[i]) === 0) return true;
+  }
+  return false;
+}
+function collectAppData(){
+  var out = {};
+  allKeys().forEach(function(k){
+    if(!isAppKey(k)) return;
+    try{ var v = localStorage.getItem(k); if(v !== null) out[k] = v; }catch(e){}
+  });
+  return out;
+}
+function fmtBackupAt(iso){
+  if(!iso) return '';
+  var d = new Date(iso);
+  if(isNaN(d.getTime())) return String(iso);
+  return d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate())+' '+pad2(d.getHours())+':'+pad2(d.getMinutes());
+}
+function buildBackupPayload(){
+  return {
+    token: BACKUP_TOKEN,
+    ym: todayStr().slice(0,7),
+    exportedAt: new Date().toISOString(),
+    appVersion: APP_VERSION,
+    data: collectAppData()
+  };
+}
+function sendBackup(){
+  if(!AUTO_BACKUP_URL){ toast('웹앱 연결 대기 중이에요'); return Promise.reject(new Error('no-url')); }
+  var payload = buildBackupPayload();
+  return fetch(AUTO_BACKUP_URL, {
+    method: 'POST',
+    mode: 'no-cors',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(payload),
+    keepalive: true
+  }).then(function(){
+    LS.set('juni_last_auto_backup_ym', payload.ym);
+    LS.set('juni_last_auto_backup_at', payload.exportedAt);
+    return payload;
+  });
+}
+function autoBackupIfDue(){
+  if(!AUTO_BACKUP_URL) return;
+  var ym = todayStr().slice(0,7);
+  if(LS.get('juni_last_auto_backup_ym', '') === ym) return;
+  sendBackup().then(function(){
+    if(state.tab === 'today') renderToday();
+  }).catch(function(){
+    /* 네트워크 오류 → 기록하지 않고 다음 실행 때 다시 시도 */
+  });
+}
+function manualBackup(){
+  if(!AUTO_BACKUP_URL){ toast('웹앱 연결 대기 중이에요'); return; }
+  toast('구글 드라이브로 백업 중…');
+  sendBackup().then(function(){
+    renderToday();
+    toast('구글 드라이브에 백업했어요');
+  }).catch(function(){
+    toast('백업 전송에 실패했어요. 다음 실행 때 다시 시도할게요');
+  });
+}
+function exportBackupJson(){
+  var payload = buildBackupPayload();
+  delete payload.token;
+  var blob = new Blob([JSON.stringify(payload, null, 1)], { type: 'application/json' });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url;
+  a.download = '준이미션_백업_' + todayStr() + '.json';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(function(){ try{ URL.revokeObjectURL(url); }catch(e){} }, 1500);
+  toast('JSON 파일로 저장했어요');
+}
+function readBackupFile(input){
+  var f = input && input.files && input.files[0];
+  if(!f) return;
+  var rd = new FileReader();
+  rd.onload = function(){
+    try{
+      var obj = JSON.parse(String(rd.result || ''));
+      var data = obj && obj.data;
+      if(!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('bad data');
+      var clean = {};
+      Object.keys(data).forEach(function(k){
+        if(isAppKey(k) && typeof data[k] === 'string') clean[k] = data[k];
+      });
+      if(Object.keys(clean).length === 0) throw new Error('empty');
+      pendingRestore = { data: clean, exportedAt: obj.exportedAt || '', count: Object.keys(clean).length };
+      renderToday();
+      toast('복원할 백업을 확인해 주세요');
+    }catch(err){
+      toast('백업 파일을 읽을 수 없어요');
+    }
+    try{ input.value = ''; }catch(e){}
+  };
+  rd.onerror = function(){ toast('백업 파일을 읽을 수 없어요'); };
+  rd.readAsText(f);
+}
+function applyRestore(){
+  if(!pendingRestore) return;
+  var data = pendingRestore.data;
+  allKeys().forEach(function(k){
+    if(isAppKey(k)){ try{ localStorage.removeItem(k); }catch(e){} }
+  });
+  Object.keys(data).forEach(function(k){
+    try{ localStorage.setItem(k, data[k]); }catch(e){}
+  });
+  pendingRestore = null;
+  renderAll();
+  toast('백업을 복원했어요');
+}
+function renderBackupCard(){
+  var connected = !!AUTO_BACKUP_URL;
+  var lastAt = LS.get('juni_last_auto_backup_at', '');
+  var status = !connected ? '웹앱 연결 대기 중' : (lastAt ? fmtBackupAt(lastAt) + ' 자동 백업됨' : '연결됨 · 아직 백업 전');
+  var html = '<section class="card backup-card">' +
+    '<div class="card-head"><h2 class="card-title">백업·복원</h2><span class="card-count backup-status">' + esc(status) + '</span></div>' +
+    '<p class="hint">매달 앱을 열면 구글 드라이브(준이미션_백업)에 이번 달 기록을 자동으로 백업해요.</p>' +
+    '<div class="backup-actions">' +
+      '<button class="btn primary" data-act="backup-now">지금 백업</button>' +
+      '<button class="btn" data-act="backup-export">JSON 저장</button>' +
+      '<button class="btn" data-act="backup-import">JSON 복원</button>' +
+    '</div>' +
+    '<input type="file" id="backupFile" accept=".json,application/json" hidden>';
+  if(pendingRestore){
+    var when = pendingRestore.exportedAt ? fmtBackupAt(pendingRestore.exportedAt) + ' 백업본' : '선택한 백업본';
+    html += '<div class="backup-confirm">' +
+      '<p>' + esc(when) + '으로 복원할까요? 지금 이 기기의 기록이 백업본 내용으로 바뀝니다.</p>' +
+      '<div class="bc-actions">' +
+        '<button class="btn" data-act="backup-restore-cancel">취소</button>' +
+        '<button class="btn primary" data-act="backup-restore-ok">복원</button>' +
+      '</div>' +
+    '</div>';
+  }
+  html += '</section>';
+  return html;
 }
 
 /* ── Render: study ── */
@@ -1622,6 +1785,11 @@ function handleAct(el){
     case 'p-today': state.pDate = todayStr(); state.pMonth = state.pDate.slice(0,7); renderPunctual(); break;
     case 'p-night-toggle': toggleNight(Number(el.dataset.idx)); break;
     case 'routine-reset': resetRoutine(); break;
+    case 'backup-now': manualBackup(); break;
+    case 'backup-export': exportBackupJson(); break;
+    case 'backup-import': var bf = $('#backupFile'); if(bf) bf.click(); break;
+    case 'backup-restore-ok': applyRestore(); break;
+    case 'backup-restore-cancel': pendingRestore = null; renderToday(); break;
   }
 }
 document.addEventListener('click', function(e){
@@ -1734,6 +1902,8 @@ document.addEventListener('change', function(e){
     var idx = Number(tgt.dataset.idx);
     var arr = getRoutine();
     if(arr[idx]){ arr[idx].time = tgt.value; LS.set('punctual:routine', arr); toast('기상 루틴 시간을 저장했어요'); }
+  } else if(tgt.id === 'backupFile'){
+    readBackupFile(tgt);
   } else if(tgt.id === 'sAllDay'){
     var row = $('#sTimeRow');
     if(row) row.hidden = tgt.checked;
@@ -1752,6 +1922,7 @@ function init(){
   renderAll();
   switchTab('today');
   setInterval(pomoTick, 250);
+  setTimeout(autoBackupIfDue, 3000);
 }
 init();
 })();
