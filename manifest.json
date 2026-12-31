@@ -1,0 +1,20 @@
+{
+  "name": "준이의 중2 레벨업 미션 보드",
+  "short_name": "준이미션",
+  "description": "공부, 방 청소, 지각 방지, 교회생활과 말씀 읽기를 게임처럼 실천하는 자기주도 습관 앱",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#4f46e5",
+  "orientation": "portrait",
+  "lang": "ko",
+  "icons": [
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
